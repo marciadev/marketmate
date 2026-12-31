@@ -4,6 +4,8 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { HomeScreen } from '../features/home/HomeScreen';
 import { ListsScreen } from '../features/lists/ListsScreen';
 import { colors } from '../theme/colors';
+import { ProductsScreen } from '../features/products/ProductsScreen';
+import { SupermarketsScreen } from '../features/supermarkets/SupermarketsScreen';
 
 type TabKey = 'home' | 'lists' | 'products' | 'supermarkets' | 'expenses';
 
@@ -34,16 +36,10 @@ export function MainTabs() {
         {activeTab === 'home' && <HomeScreen onGoToLists={() => setActiveTab('lists')} />}
         {activeTab === 'lists' && <ListsScreen />}
         {activeTab === 'products' && (
-          <PlaceholderScreen
-            title="Productos"
-            description="Próximo sprint: catálogo completo y últimos precios."
-          />
+          <ProductsScreen />
         )}
         {activeTab === 'supermarkets' && (
-          <PlaceholderScreen
-            title="Supermercados"
-            description="Próximo sprint: cadenas, sucursales y carga de precios."
-          />
+          <SupermarketsScreen />
         )}
         {activeTab === 'expenses' && (
           <PlaceholderScreen
