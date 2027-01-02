@@ -16,6 +16,7 @@ import { useAuth } from '../auth/AuthContext';
 import { useHousehold } from '../household/HouseholdContext';
 import { colors } from '../../theme/colors';
 import { Product, ShoppingList } from '../../types/database';
+import { loadCache, saveCache } from '../../utils/offlineCache';
 
 interface ListItemRow {
   id: string;
@@ -64,6 +65,8 @@ export function ListsScreen() {
 
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
 
+  const [isOffline, setIsOffline] = useState(false);
+
   // Modales
   const [showNewList, setShowNewList] = useState(false);
   const [newListName, setNewListName] = useState('');
@@ -87,50 +90,119 @@ export function ListsScreen() {
 
   const loadLists = useCallback(async () => {
     if (!household) return;
-    const { data, error } = await supabase
-      .from('shopping_lists')
-      .select('*')
-      .eq('household_id', household.id)
-      .order('is_default', { ascending: false })
-      .order('created_at', { ascending: true });
+    const cacheKey = `lists:${household.id}`;
 
-    if (error) {
-      Alert.alert('Error cargando listas', error.message);
-      return;
+    try {
+      const { data, error } = await supabase
+        .from('shopping_lists')
+        .select('*')
+        .eq('household_id', household.id)
+        .order('is_default', { ascending: false })
+        .order('created_at', { ascending: true });
+
+      if (error) throw error;
+
+      const nextLists = data ?? [];
+      setLists(nextLists);
+      setActiveListId((prev) =>
+        prev && nextLists.some((l) => l.id === prev) ? prev : nextLists[0]?.id ?? null
+      );
+      setIsOffline(false);
+      await saveCache(cacheKey, nextLists);
+    } catch {
+      const cached = await loadCache<ShoppingList[]>(cacheKey);
+      if (cached) {
+        setLists(cached);
+        setActiveListId((prev) =>
+          prev && cached.some((l) => l.id === prev) ? prev : cached[0]?.id ?? null
+        );
+        setIsOffline(true);
+      } else {
+        Alert.alert(
+          'Sin conexión',
+          'No se pudieron cargar tus listas y todavía no hay una copia guardada.'
+        );
+      }
+    } finally {
+      setLoading(false);
     }
-
-    const nextLists = data ?? [];
-    setLists(nextLists);
-    setActiveListId((prev) =>
-      prev && nextLists.some((l) => l.id === prev) ? prev : nextLists[0]?.id ?? null
-    );
-    setLoading(false);
   }, [household]);
 
   const loadLatestPrices = useCallback(async () => {
     if (!household) return;
-    const { data } = await supabase
-      .from('product_prices')
-      .select('product_id, supermarket_id, price, recorded_at')
-      .eq('household_id', household.id)
-      .order('recorded_at', { ascending: false });
+    const cacheKey = `prices:${household.id}`;
 
-    const map: Record<string, number> = {};
-    const bySuper: Record<string, Record<string, number>> = {};
+    try {
+      const { data, error } = await supabase
+        .from('product_prices')
+        .select('product_id, supermarket_id, price, recorded_at')
+        .eq('household_id', household.id)
+        .order('recorded_at', { ascending: false });
 
-    for (const row of data ?? []) {
-      if (map[row.product_id] === undefined) {
-        map[row.product_id] = Number(row.price);
+      if (error) throw error;
+
+      const map: Record<string, number> = {};
+      const bySuper: Record<string, Record<string, number>> = {};
+
+      for (const row of data ?? []) {
+        if (map[row.product_id] === undefined) {
+          map[row.product_id] = Number(row.price);
+        }
+        if (!bySuper[row.supermarket_id]) bySuper[row.supermarket_id] = {};
+        if (bySuper[row.supermarket_id][row.product_id] === undefined) {
+          bySuper[row.supermarket_id][row.product_id] = Number(row.price);
+        }
       }
-      if (!bySuper[row.supermarket_id]) bySuper[row.supermarket_id] = {};
-      if (bySuper[row.supermarket_id][row.product_id] === undefined) {
-        bySuper[row.supermarket_id][row.product_id] = Number(row.price);
+
+      setLatestPrices(map);
+      setPricesBySuper(bySuper);
+      await saveCache(cacheKey, { map, bySuper });
+    } catch {
+      const cached = await loadCache<{
+        map: Record<string, number>;
+        bySuper: Record<string, Record<string, number>>;
+      }>(cacheKey);
+
+      if (cached) {
+        setLatestPrices(cached.map);
+        setPricesBySuper(cached.bySuper);
+        setIsOffline(true);
       }
     }
-
-    setLatestPrices(map);
-    setPricesBySuper(bySuper);
   }, [household]);
+
+  const loadItems = useCallback(async (listId: string | null) => {
+    if (!listId) {
+      setItems([]);
+      return;
+    }
+
+    const cacheKey = `items:${listId}`;
+
+    try {
+      const { data, error } = await supabase
+        .from('shopping_list_items')
+        .select(
+          'id, list_id, product_id, quantity, is_checked, added_by, products ( id, name, category, unit_quantity, base_unit )'
+        )
+        .eq('list_id', listId)
+        .order('is_checked', { ascending: true })
+        .order('created_at', { ascending: false });
+
+      if (error) throw error;
+
+      const nextItems = (data as unknown as ListItemRow[]) ?? [];
+      setItems(nextItems);
+      setIsOffline(false);
+      await saveCache(cacheKey, nextItems);
+    } catch {
+      const cached = await loadCache<ListItemRow[]>(cacheKey);
+      if (cached) {
+        setItems(cached);
+        setIsOffline(true);
+      }
+    }
+  }, []);
 
   const loadSupermarkets = useCallback(async () => {
     if (!household) return;
@@ -147,28 +219,6 @@ export function ListsScreen() {
     );
   }, [household]);
 
-  const loadItems = useCallback(async (listId: string | null) => {
-    if (!listId) {
-      setItems([]);
-      return;
-    }
-
-    const { data, error } = await supabase
-      .from('shopping_list_items')
-      .select(
-        'id, list_id, product_id, quantity, is_checked, added_by, products ( id, name, category, unit_quantity, base_unit )'
-      )
-      .eq('list_id', listId)
-      .order('is_checked', { ascending: true })
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      Alert.alert('Error cargando ítems', error.message);
-      return;
-    }
-
-    setItems((data as unknown as ListItemRow[]) ?? []);
-  }, []);
 
   const loadCatalog = useCallback(
     async (query: string) => {
@@ -539,6 +589,23 @@ export function ListsScreen() {
           }}
         />
       </View>
+
+      {isOffline && (
+        <View style={styles.offlineBanner}>
+          <Text style={styles.offlineText}>
+            Sin conexión · Mostrando datos guardados
+          </Text>
+          <Pressable
+            onPress={() => {
+              loadLists();
+              loadItems(activeListId);
+              loadLatestPrices();
+            }}
+          >
+            <Text style={styles.offlineRetry}>Reintentar</Text>
+          </Pressable>
+        </View>
+      )}
 
       {/* Presupuesto estimado */}
       {items.length > 0 && (
@@ -1122,5 +1189,30 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     color: colors.text,
     backgroundColor: colors.background,
+  },
+  offlineBanner: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    backgroundColor: '#FEF6E7',
+    borderWidth: 1,
+    borderColor: colors.warning,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  offlineText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.warning,
+    flex: 1,
+  },
+  offlineRetry: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.primaryDark,
+    marginLeft: 8,
   },
 });
