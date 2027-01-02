@@ -4,6 +4,7 @@ import { supabase } from '../../lib/supabase';
 import { useAuth } from '../auth/AuthContext';
 import { useHousehold } from '../household/HouseholdContext';
 import { colors } from '../../theme/colors';
+import { formatMoney } from '../../utils/pricing';
 
 interface HomeScreenProps {
   onGoToLists: () => void;
@@ -15,15 +16,55 @@ export function HomeScreen({ onGoToLists }: HomeScreenProps) {
   const [pendingCount, setPendingCount] = useState(0);
   const [lastCode, setLastCode] = useState<string | null>(null);
 
+  const [monthTotal, setMonthTotal] = useState(0);
+  const [lastPurchaseText, setLastPurchaseText] = useState<string | null>(null);
+
   const loadSummary = useCallback(async () => {
     if (!household) return;
-    const { count } = await supabase
-      .from('shopping_list_items')
-      .select('id', { count: 'exact', head: true })
-      .eq('household_id', household.id)
-      .eq('is_checked', false);
+
+    const startOfMonth = new Date();
+    startOfMonth.setDate(1);
+    startOfMonth.setHours(0, 0, 0, 0);
+
+    const [{ count }, { data: monthPurchases }, { data: lastPurchase }] =
+      await Promise.all([
+        supabase
+          .from('shopping_list_items')
+          .select('id', { count: 'exact', head: true })
+          .eq('household_id', household.id)
+          .eq('is_checked', false),
+        supabase
+          .from('purchases')
+          .select('total_amount')
+          .eq('household_id', household.id)
+          .gte('purchased_at', startOfMonth.toISOString()),
+        supabase
+          .from('purchases')
+          .select('total_amount, supermarkets ( name )')
+          .eq('household_id', household.id)
+          .order('purchased_at', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
     setPendingCount(count ?? 0);
+
+    const sum = (monthPurchases ?? []).reduce(
+      (acc, row) => acc + Number(row.total_amount),
+      0
+    );
+    setMonthTotal(sum);
+
+    if (lastPurchase) {
+      const storeName =
+        (lastPurchase as unknown as { supermarkets: { name: string } | null })
+          .supermarkets?.name ?? 'Supermercado';
+      setLastPurchaseText(
+        `${storeName} · ${formatMoney(Number(lastPurchase.total_amount))}`
+      );
+    } else {
+      setLastPurchaseText(null);
+    }
   }, [household]);
 
   useEffect(() => {
@@ -51,6 +92,16 @@ export function HomeScreen({ onGoToLists }: HomeScreenProps) {
           <Pressable style={styles.primaryBtn} onPress={onGoToLists}>
             <Text style={styles.primaryBtnText}>Ver lista de compras</Text>
           </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Gastos del mes</Text>
+          <Text style={styles.monthTotal}>{formatMoney(monthTotal)}</Text>
+          <Text style={styles.cardSub}>
+            {lastPurchaseText
+              ? `Última compra: ${lastPurchaseText}`
+              : 'Todavía no registraste compras.'}
+          </Text>
         </View>
 
         <View style={styles.card}>
@@ -128,4 +179,9 @@ const styles = StyleSheet.create({
   codeValue: { fontSize: 24, fontWeight: '700', letterSpacing: 4, color: colors.primaryDark },
   logoutBtn: { alignItems: 'center', paddingVertical: 12, marginTop: 'auto' },
   logoutText: { color: colors.danger, fontSize: 14, fontWeight: '600' },
+  monthTotal: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
 });

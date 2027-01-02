@@ -67,6 +67,8 @@ export function PurchasesScreen() {
     { id: string; name: string; supermarket_branches: { id: string; name: string }[] }[]
   >([]);
 
+  const [periodFilter, setPeriodFilter] = useState<'month' | 'all'>('month');
+
   const loadPurchases = useCallback(async () => {
     if (!household) return;
 
@@ -108,10 +110,44 @@ export function PurchasesScreen() {
       });
   }, [loadPurchases, household]);
 
+  const now = new Date();
+  const currentYear = now.getFullYear();
+  const currentMonth = now.getMonth();
+
+  const prevMonthDate = new Date(currentYear, currentMonth - 1, 1);
+  const prevYear = prevMonthDate.getFullYear();
+  const prevMonth = prevMonthDate.getMonth();
+
+  const currentMonthPurchases = purchases.filter((p) => {
+    const d = new Date(p.purchased_at);
+    return d.getFullYear() === currentYear && d.getMonth() === currentMonth;
+  });
+
+  const prevMonthPurchases = purchases.filter((p) => {
+    const d = new Date(p.purchased_at);
+    return d.getFullYear() === prevYear && d.getMonth() === prevMonth;
+  });
+
+  const currentMonthTotal = currentMonthPurchases.reduce(
+    (sum, p) => sum + Number(p.total_amount),
+    0
+  );
+
+  const prevMonthTotal = prevMonthPurchases.reduce(
+    (sum, p) => sum + Number(p.total_amount),
+    0
+  );
+
   const totalAccumulated = purchases.reduce(
     (sum, p) => sum + Number(p.total_amount),
     0
   );
+
+  const diffVsPrev = currentMonthTotal - prevMonthTotal;
+  const monthLabel = now.toLocaleDateString('es-AR', { month: 'long' });
+
+  const visiblePurchases =
+    periodFilter === 'month' ? currentMonthPurchases : purchases;
 
   function openEditModal(purchase: PurchaseRow) {
     setEditTarget(purchase);
@@ -207,12 +243,48 @@ export function PurchasesScreen() {
       </View>
 
       <View style={styles.summaryCard}>
-        <Text style={styles.summaryLabel}>Total registrado</Text>
-        <Text style={styles.summaryValue}>{formatMoney(totalAccumulated)}</Text>
+        <Text style={styles.summaryLabel}>
+          Gastado en {monthLabel.charAt(0).toUpperCase() + monthLabel.slice(1)}
+        </Text>
+        <Text style={styles.summaryValue}>{formatMoney(currentMonthTotal)}</Text>
+        <Text style={styles.summaryMeta}>
+          {prevMonthTotal > 0
+            ? `${diffVsPrev >= 0 ? '+' : '−'}${formatMoney(Math.abs(diffVsPrev))} vs. mes anterior (${formatMoney(prevMonthTotal)})`
+            : `Sin compras el mes anterior · Histórico: ${formatMoney(totalAccumulated)}`}
+        </Text>
+      </View>
+
+      <View style={styles.filterRow}>
+        <Pressable
+          style={[styles.filterChip, periodFilter === 'month' && styles.filterChipActive]}
+          onPress={() => setPeriodFilter('month')}
+        >
+          <Text
+            style={[
+              styles.filterChipText,
+              periodFilter === 'month' && styles.filterChipTextActive,
+            ]}
+          >
+            Este mes ({currentMonthPurchases.length})
+          </Text>
+        </Pressable>
+        <Pressable
+          style={[styles.filterChip, periodFilter === 'all' && styles.filterChipActive]}
+          onPress={() => setPeriodFilter('all')}
+        >
+          <Text
+            style={[
+              styles.filterChipText,
+              periodFilter === 'all' && styles.filterChipTextActive,
+            ]}
+          >
+            Todas ({purchases.length})
+          </Text>
+        </Pressable>
       </View>
 
       <FlatList
-        data={purchases}
+        data={visiblePurchases}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
@@ -453,4 +525,35 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   confirmText: { color: '#FFFFFF', fontWeight: '600', fontSize: 14 },
+  summaryMeta: {
+    fontSize: 12,
+    color: colors.primaryLight,
+    marginTop: 2,
+  },
+  filterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 16,
+    marginBottom: 8,
+  },
+  filterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  filterChipActive: {
+    backgroundColor: colors.primary,
+    borderColor: colors.primary,
+  },
+  filterChipText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  filterChipTextActive: {
+    color: '#FFFFFF',
+  },
 });
