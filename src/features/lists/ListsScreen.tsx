@@ -65,6 +65,10 @@ export function ListsScreen() {
   // Modales
   const [showNewList, setShowNewList] = useState(false);
   const [newListName, setNewListName] = useState('');
+  const [showCompareList, setShowCompareList] = useState(false);
+  const [pricesBySuper, setPricesBySuper] = useState<
+    Record<string, Record<string, number>>
+  >({});
 
   const [showAddItem, setShowAddItem] = useState(false);
   const [search, setSearch] = useState('');
@@ -105,17 +109,25 @@ export function ListsScreen() {
     if (!household) return;
     const { data } = await supabase
       .from('product_prices')
-      .select('product_id, price, recorded_at')
+      .select('product_id, supermarket_id, price, recorded_at')
       .eq('household_id', household.id)
       .order('recorded_at', { ascending: false });
 
     const map: Record<string, number> = {};
+    const bySuper: Record<string, Record<string, number>> = {};
+
     for (const row of data ?? []) {
       if (map[row.product_id] === undefined) {
         map[row.product_id] = Number(row.price);
       }
+      if (!bySuper[row.supermarket_id]) bySuper[row.supermarket_id] = {};
+      if (bySuper[row.supermarket_id][row.product_id] === undefined) {
+        bySuper[row.supermarket_id][row.product_id] = Number(row.price);
+      }
     }
+
     setLatestPrices(map);
+    setPricesBySuper(bySuper);
   }, [household]);
 
   const loadSupermarkets = useCallback(async () => {
@@ -400,6 +412,34 @@ export function ListsScreen() {
 
   const selectedSuper = supermarkets.find((s) => s.id === selectedSuperId) ?? null;
 
+  const comparisonResults = supermarkets
+    .map((s) => {
+      const superMap = pricesBySuper[s.id] ?? {};
+      let total = 0;
+      let covered = 0;
+      let missing = 0;
+
+      for (const item of pendingItems) {
+        const unitPrice = superMap[item.product_id];
+        if (unitPrice !== undefined) {
+          total += unitPrice * Number(item.quantity);
+          covered += 1;
+        } else {
+          missing += 1;
+        }
+      }
+
+      return {
+        id: s.id,
+        name: s.name,
+        total,
+        covered,
+        missing,
+      };
+    })
+    .filter((r) => r.covered > 0)
+    .sort((a, b) => a.missing - b.missing || a.total - b.total);
+
   if (loading) {
     return (
       <View style={styles.centered}>
@@ -448,17 +488,23 @@ export function ListsScreen() {
 
       {/* Presupuesto estimado */}
       {items.length > 0 && (
-        <View style={styles.budgetBar}>
+        <Pressable
+          style={styles.budgetBar}
+          onPress={() => {
+            if (comparisonResults.length > 0) setShowCompareList(true);
+          }}
+        >
           <View>
             <Text style={styles.budgetLabel}>Presupuesto estimado</Text>
             <Text style={styles.budgetMeta}>
               {missingPriceCount > 0
                 ? `${missingPriceCount} sin precio registrado`
                 : 'Todos los productos tienen precio'}
+              {comparisonResults.length > 1 ? ' · Tocá para comparar súpers' : ''}
             </Text>
           </View>
           <Text style={styles.budgetValue}>{formatMoney(estimatedTotal)}</Text>
-        </View>
+        </Pressable>
       )}
 
       {/* Ítems de la lista */}
@@ -731,6 +777,51 @@ export function ListsScreen() {
           </View>
         </View>
       </Modal>
+      {/* Modal: ¿dónde conviene comprar esta lista? */}
+      <Modal visible={showCompareList} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>¿Dónde conviene comprar?</Text>
+            <Text style={styles.itemMeta}>
+              Comparación basada en {pendingItems.length} productos pendientes.
+            </Text>
+
+            {comparisonResults.map((res, idx) => {
+              const isBest = idx === 0;
+              return (
+                <View
+                  key={res.id}
+                  style={[
+                    styles.compareCard,
+                    isBest && styles.compareCardBest,
+                  ]}
+                >
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.compareName}>
+                      {res.name}
+                      {isBest ? ' · Mejor opción' : ''}
+                    </Text>
+                    <Text style={styles.itemMeta}>
+                      {res.covered}/{pendingItems.length} con precio
+                      {res.missing > 0 ? ` · faltan ${res.missing}` : ''}
+                    </Text>
+                  </View>
+                  <Text style={styles.compareTotal}>{formatMoney(res.total)}</Text>
+                </View>
+              );
+            })}
+
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.confirmBtn}
+                onPress={() => setShowCompareList(false)}
+              >
+                <Text style={styles.confirmText}>Cerrar</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -796,6 +887,21 @@ const styles = StyleSheet.create({
     borderColor: colors.border,
     gap: 6,
   },
+  compareCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  compareCardBest: {
+    backgroundColor: colors.primaryLight,
+    borderColor: colors.primary,
+  },
+  compareName: { fontSize: 14, fontWeight: '700', color: colors.text },
+  compareTotal: { fontSize: 16, fontWeight: '700', color: colors.primaryDark },
   emptyTitle: { fontSize: 16, fontWeight: '600', color: colors.text },
   emptySub: { fontSize: 13, color: colors.textSecondary, textAlign: 'center' },
   itemCard: {

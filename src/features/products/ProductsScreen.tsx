@@ -16,6 +16,11 @@ import { useAuth } from '../auth/AuthContext';
 import { useHousehold } from '../household/HouseholdContext';
 import { colors } from '../../theme/colors';
 import { Product } from '../../types/database';
+import {
+  formatMoney,
+  formatNormalizedPrice,
+  formatRelativeDate,
+} from '../../utils/pricing';
 
 interface LatestPriceInfo {
   price: number;
@@ -27,6 +32,13 @@ interface LatestPriceInfo {
 interface SupermarketOption {
   id: string;
   name: string;
+}
+
+interface SupermarketPriceRow {
+  supermarket_id: string;
+  supermarket_name: string;
+  price: number;
+  recorded_at: string;
 }
 
 const CATEGORIES = ['Almacén', 'Lácteos', 'Frescos', 'Limpieza', 'Bebidas', 'Otros'];
@@ -55,6 +67,11 @@ export function ProductsScreen() {
   const [priceValue, setPriceValue] = useState('');
   const [selectedSuperId, setSelectedSuperId] = useState<string | null>(null);
 
+  const [pricesByProduct, setPricesByProduct] = useState<
+    Record<string, SupermarketPriceRow[]>
+  >({});
+  const [compareTarget, setCompareTarget] = useState<Product | null>(null);
+
   const loadData = useCallback(async () => {
     if (!household) return;
 
@@ -67,7 +84,7 @@ export function ProductsScreen() {
           .order('name', { ascending: true }),
         supabase
           .from('product_prices')
-          .select('product_id, price, currency, recorded_at, supermarkets ( name )')
+          .select('product_id, supermarket_id, price, currency, recorded_at, supermarkets ( name )')
           .eq('household_id', household.id)
           .order('recorded_at', { ascending: false }),
         supabase
@@ -84,23 +101,48 @@ export function ProductsScreen() {
     }
 
     const priceMap: Record<string, LatestPriceInfo> = {};
+    const byProductMap: Record<string, SupermarketPriceRow[]> = {};
+    const seen = new Set<string>();
+
     for (const row of (priceData ?? []) as unknown as {
       product_id: string;
+      supermarket_id: string;
       price: number;
       currency: string;
       recorded_at: string;
       supermarkets: { name: string } | null;
     }[]) {
+      const superName = row.supermarkets?.name ?? 'Súper';
+
       if (!priceMap[row.product_id]) {
         priceMap[row.product_id] = {
           price: Number(row.price),
           currency: row.currency,
-          supermarket_name: row.supermarkets?.name ?? 'Súper',
+          supermarket_name: superName,
           recorded_at: row.recorded_at,
         };
       }
+
+      const key = `${row.product_id}:${row.supermarket_id}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        if (!byProductMap[row.product_id]) byProductMap[row.product_id] = [];
+        byProductMap[row.product_id].push({
+          supermarket_id: row.supermarket_id,
+          supermarket_name: superName,
+          price: Number(row.price),
+          recorded_at: row.recorded_at,
+        });
+      }
     }
+
+    // Ordenar de más barato a más caro dentro de cada producto
+    for (const productId of Object.keys(byProductMap)) {
+      byProductMap[productId].sort((a, b) => a.price - b.price);
+    }
+
     setLatestPrices(priceMap);
+    setPricesByProduct(byProductMap);
 
     const supers = superData ?? [];
     setSupermarkets(supers);
@@ -228,23 +270,103 @@ export function ProductsScreen() {
                   {item.household_id === null ? ' · Global' : ' · Hogar'}
                 </Text>
                 {info ? (
-                  <Text style={styles.priceText}>
-                    ${info.price.toLocaleString('es-AR')} en {info.supermarket_name}
-                  </Text>
+                  <>
+                    <Text style={styles.priceText}>
+                      {formatMoney(info.price)} en {info.supermarket_name} ·{' '}
+                      {formatRelativeDate(info.recorded_at)}
+                    </Text>
+                    {(() => {
+                      const normalized = formatNormalizedPrice(
+                        info.price,
+                        item.unit_quantity,
+                        item.base_unit
+                      );
+                      return normalized ? (
+                        <Text style={styles.meta}>{normalized}</Text>
+                      ) : null;
+                    })()}
+                  </>
                 ) : (
                   <Text style={styles.noPrice}>Sin precio registrado</Text>
                 )}
               </View>
 
-              <Pressable
-                style={styles.priceBtn}
-                onPress={() => {
-                  setPriceTarget(item);
-                  setPriceValue(info ? String(info.price) : '');
-                }}
-              >
-                <Text style={styles.priceBtnText}>Precio</Text>
-              </Pressable>
+              <View style={{ gap: 6, alignItems: 'flex-end' }}>
+                <Pressable
+                  style={styles.priceBtn}
+                  onPress={() => {
+                    setPriceTarget(item);
+                    setPriceValue(info ? String(info.price) : '');
+                  }}
+                >
+                  <Text style={styles.priceBtnText}>Precio</Text>
+                </Pressable>
+
+                {(pricesByProduct[item.id]?.length ?? 0) > 1 && (
+                  <Pressable
+                    style={styles.compareBtn}
+                    onPress={() => setCompareTarget(item)}
+                  >
+                    <Text style={styles.compareBtnText}>Comparar</Text>
+                  </Pressable>
+                )}
+              </View>
+              {/* Modal: comparar precios por supermercado */}
+              <Modal visible={compareTarget !== null} transparent animationType="fade">
+                <View style={styles.modalBackdrop}>
+                  <View style={styles.modalCard}>
+                    <Text style={styles.modalTitle}>
+                      Comparar · {compareTarget?.name}
+                    </Text>
+                    {compareTarget &&
+                      (pricesByProduct[compareTarget.id] ?? []).map((row, idx) => {
+                        const isCheapest = idx === 0;
+                        const normalized = formatNormalizedPrice(
+                          row.price,
+                          compareTarget.unit_quantity,
+                          compareTarget.base_unit
+                        );
+                        return (
+                          <View
+                            key={row.supermarket_id}
+                            style={[
+                              styles.compareRow,
+                              isCheapest && styles.compareRowBest,
+                            ]}
+                          >
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.compareSuper}>
+                                {row.supermarket_name}
+                                {isCheapest ? ' · Más barato' : ''}
+                              </Text>
+                              <Text style={styles.meta}>
+                                {formatRelativeDate(row.recorded_at)}
+                                {normalized ? ` · ${normalized}` : ''}
+                              </Text>
+                            </View>
+                            <Text
+                              style={[
+                                styles.comparePrice,
+                                isCheapest && { color: colors.primaryDark },
+                              ]}
+                            >
+                              {formatMoney(row.price)}
+                            </Text>
+                          </View>
+                        );
+                      })}
+
+                    <View style={styles.modalActions}>
+                      <Pressable
+                        style={styles.confirmBtn}
+                        onPress={() => setCompareTarget(null)}
+                      >
+                        <Text style={styles.confirmText}>Cerrar</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </View>
+              </Modal>
             </View>
           );
         }}
@@ -423,6 +545,29 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 10,
   },
+  compareBtn: {
+    borderWidth: 1,
+    borderColor: colors.primary,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  compareBtnText: { color: colors.primary, fontSize: 12, fontWeight: '600' },
+  compareRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  compareRowBest: {
+    backgroundColor: colors.primaryLight,
+    borderColor: colors.primary,
+  },
+  compareSuper: { fontSize: 14, fontWeight: '700', color: colors.text },
+  comparePrice: { fontSize: 15, fontWeight: '700', color: colors.text },
   addBtnText: { color: colors.primaryDark, fontWeight: '600', fontSize: 13 },
   searchWrap: { paddingHorizontal: 16, marginBottom: 8 },
   searchInput: {
