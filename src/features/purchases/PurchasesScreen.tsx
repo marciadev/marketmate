@@ -11,6 +11,7 @@ import {
 import { supabase } from '../../lib/supabase';
 import { useHousehold } from '../household/HouseholdContext';
 import { colors } from '../../theme/colors';
+import { ScanReceiptModal } from './ScanReceiptModal';
 
 interface PurchaseItemRow {
   id: string;
@@ -54,6 +55,11 @@ export function PurchasesScreen() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const [showScanModal, setShowScanModal] = useState(false);
+  const [supermarkets, setSupermarkets] = useState<
+    { id: string; name: string; supermarket_branches: { id: string; name: string }[] }[]
+  >([]);
+
   const loadPurchases = useCallback(async () => {
     if (!household) return;
 
@@ -78,7 +84,22 @@ export function PurchasesScreen() {
 
   useEffect(() => {
     loadPurchases();
-  }, [loadPurchases]);
+    if (!household) return;
+    supabase
+      .from('supermarkets')
+      .select('id, name, supermarket_branches ( id, name )')
+      .eq('household_id', household.id)
+      .order('name', { ascending: true })
+      .then(({ data }) => {
+        setSupermarkets(
+          (data as unknown as {
+            id: string;
+            name: string;
+            supermarket_branches: { id: string; name: string }[];
+          }[]) ?? []
+        );
+      });
+  }, [loadPurchases, household]);
 
   const totalAccumulated = purchases.reduce(
     (sum, p) => sum + Number(p.total_amount),
@@ -95,11 +116,26 @@ export function PurchasesScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Gastos</Text>
-        <Text style={styles.subtitle}>
-          {purchases.length} {purchases.length === 1 ? 'compra' : 'compras'} registradas
-        </Text>
+      <View style={[styles.header, { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }]}>
+        <View>
+          <Text style={styles.title}>Gastos</Text>
+          <Text style={styles.subtitle}>
+            {purchases.length} {purchases.length === 1 ? 'compra' : 'compras'} registradas
+          </Text>
+        </View>
+        <Pressable
+          style={{
+            backgroundColor: colors.primaryLight,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: 10,
+          }}
+          onPress={() => setShowScanModal(true)}
+        >
+          <Text style={{ color: colors.primaryDark, fontWeight: '600', fontSize: 13 }}>
+            + Escanear ticket
+          </Text>
+        </Pressable>
       </View>
 
       <View style={styles.summaryCard}>
@@ -160,6 +196,12 @@ export function PurchasesScreen() {
             </Pressable>
           );
         }}
+      />
+      <ScanReceiptModal
+        visible={showScanModal}
+        supermarkets={supermarkets}
+        onClose={() => setShowScanModal(false)}
+        onSaved={loadPurchases}
       />
     </View>
   );
