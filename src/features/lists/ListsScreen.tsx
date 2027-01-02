@@ -5,7 +5,7 @@ import {
   FlatList,
   Modal,
   Pressable,
-  SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -33,6 +33,24 @@ interface ListItemRow {
   } | null;
 }
 
+interface BranchOption {
+  id: string;
+  name: string;
+}
+
+interface SupermarketOption {
+  id: string;
+  name: string;
+  supermarket_branches: BranchOption[];
+}
+
+function formatMoney(value: number) {
+  return `$${Number(value).toLocaleString('es-AR', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 export function ListsScreen() {
   const { user } = useAuth();
   const { household } = useHousehold();
@@ -40,6 +58,8 @@ export function ListsScreen() {
   const [lists, setLists] = useState<ShoppingList[]>([]);
   const [activeListId, setActiveListId] = useState<string | null>(null);
   const [items, setItems] = useState<ListItemRow[]>([]);
+  const [latestPrices, setLatestPrices] = useState<Record<string, number>>({});
+  const [supermarkets, setSupermarkets] = useState<SupermarketOption[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modales
@@ -50,6 +70,14 @@ export function ListsScreen() {
   const [search, setSearch] = useState('');
   const [catalog, setCatalog] = useState<Product[]>([]);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
+
+  // Modal: finalizar compra
+  const [showFinalize, setShowFinalize] = useState(false);
+  const [selectedSuperId, setSelectedSuperId] = useState<string | null>(null);
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [purchaseNotes, setPurchaseNotes] = useState('');
+  const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
+  const [finalizing, setFinalizing] = useState(false);
 
   const loadLists = useCallback(async () => {
     if (!household) return;
@@ -73,6 +101,38 @@ export function ListsScreen() {
     setLoading(false);
   }, [household]);
 
+  const loadLatestPrices = useCallback(async () => {
+    if (!household) return;
+    const { data } = await supabase
+      .from('product_prices')
+      .select('product_id, price, recorded_at')
+      .eq('household_id', household.id)
+      .order('recorded_at', { ascending: false });
+
+    const map: Record<string, number> = {};
+    for (const row of data ?? []) {
+      if (map[row.product_id] === undefined) {
+        map[row.product_id] = Number(row.price);
+      }
+    }
+    setLatestPrices(map);
+  }, [household]);
+
+  const loadSupermarkets = useCallback(async () => {
+    if (!household) return;
+    const { data } = await supabase
+      .from('supermarkets')
+      .select('id, name, supermarket_branches ( id, name )')
+      .eq('household_id', household.id)
+      .order('name', { ascending: true });
+
+    const list = (data as unknown as SupermarketOption[]) ?? [];
+    setSupermarkets(list);
+    setSelectedSuperId((prev) =>
+      prev && list.some((s) => s.id === prev) ? prev : list[0]?.id ?? null
+    );
+  }, [household]);
+
   const loadItems = useCallback(async (listId: string | null) => {
     if (!listId) {
       setItems([]);
@@ -81,7 +141,9 @@ export function ListsScreen() {
 
     const { data, error } = await supabase
       .from('shopping_list_items')
-      .select('id, list_id, product_id, quantity, is_checked, added_by, products ( id, name, category, unit_quantity, base_unit )')
+      .select(
+        'id, list_id, product_id, quantity, is_checked, added_by, products ( id, name, category, unit_quantity, base_unit )'
+      )
       .eq('list_id', listId)
       .order('is_checked', { ascending: true })
       .order('created_at', { ascending: false });
@@ -119,7 +181,9 @@ export function ListsScreen() {
 
   useEffect(() => {
     loadLists();
-  }, [loadLists]);
+    loadLatestPrices();
+    loadSupermarkets();
+  }, [loadLists, loadLatestPrices, loadSupermarkets]);
 
   useEffect(() => {
     loadItems(activeListId);
@@ -184,7 +248,7 @@ export function ListsScreen() {
 
     const existing = items.find((i) => i.product_id === productId && !i.is_checked);
     if (existing) {
-      await handleUpdateQuantity(existing, existing.quantity + 1);
+      await handleUpdateQuantity(existing, Number(existing.quantity) + 1);
       setShowAddItem(false);
       setSearch('');
       return;
@@ -271,24 +335,86 @@ export function ListsScreen() {
     loadItems(activeListId);
   }
 
-  const pendingCount = items.filter((i) => !i.is_checked).length;
-  const checkedCount = items.filter((i) => i.is_checked).length;
+  const checkedItems = items.filter((i) => i.is_checked);
+  const pendingItems = items.filter((i) => !i.is_checked);
+
+  let estimatedTotal = 0;
+  let missingPriceCount = 0;
+  for (const item of items) {
+    const price = latestPrices[item.product_id];
+    if (price !== undefined) {
+      estimatedTotal += price * Number(item.quantity);
+    } else {
+      missingPriceCount += 1;
+    }
+  }
+
+  function openFinalizeModal() {
+    const initial: Record<string, string> = {};
+    for (const item of checkedItems) {
+      const known = latestPrices[item.product_id];
+      initial[item.id] = known !== undefined ? String(known) : '';
+    }
+    setPriceInputs(initial);
+    setPurchaseNotes('');
+    setSelectedBranchId(null);
+    setShowFinalize(true);
+  }
+
+  async function handleConfirmFinalize() {
+    if (!activeListId) return;
+    setFinalizing(true);
+
+    const payloadItems = checkedItems.map((item) => {
+      const raw = (priceInputs[item.id] ?? '').replace(',', '.');
+      const parsed = Number(raw);
+      return {
+        list_item_id: item.id,
+        unit_price: Number.isNaN(parsed) || parsed < 0 ? 0 : parsed,
+      };
+    });
+
+    const { error } = await supabase.rpc('finalize_purchase', {
+      p_list_id: activeListId,
+      p_supermarket_id: selectedSuperId,
+      p_branch_id: selectedBranchId,
+      p_notes: purchaseNotes.trim() || null,
+      p_currency: 'ARS',
+      p_items: payloadItems,
+    });
+
+    setFinalizing(false);
+
+    if (error) {
+      Alert.alert('No se pudo finalizar la compra', error.message);
+      return;
+    }
+
+    setShowFinalize(false);
+    await Promise.all([loadItems(activeListId), loadLatestPrices()]);
+    Alert.alert(
+      'Compra registrada',
+      'Los productos comprados se guardaron en la pestaña Gastos.'
+    );
+  }
+
+  const selectedSuper = supermarkets.find((s) => s.id === selectedSuperId) ?? null;
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.centered}>
+      <View style={styles.centered}>
         <ActivityIndicator size="large" color={colors.primary} />
-      </SafeAreaView>
+      </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.safeArea}>
+    <View style={styles.container}>
       <View style={styles.header}>
         <View>
           <Text style={styles.title}>Listas</Text>
           <Text style={styles.subtitle}>
-            {pendingCount} pendientes · {checkedCount} comprados
+            {pendingItems.length} pendientes · {checkedItems.length} comprados
           </Text>
         </View>
         <Pressable style={styles.newListBtn} onPress={() => setShowNewList(true)}>
@@ -320,6 +446,21 @@ export function ListsScreen() {
         />
       </View>
 
+      {/* Presupuesto estimado */}
+      {items.length > 0 && (
+        <View style={styles.budgetBar}>
+          <View>
+            <Text style={styles.budgetLabel}>Presupuesto estimado</Text>
+            <Text style={styles.budgetMeta}>
+              {missingPriceCount > 0
+                ? `${missingPriceCount} sin precio registrado`
+                : 'Todos los productos tienen precio'}
+            </Text>
+          </View>
+          <Text style={styles.budgetValue}>{formatMoney(estimatedTotal)}</Text>
+        </View>
+      )}
+
       {/* Ítems de la lista */}
       <FlatList
         data={items}
@@ -333,51 +474,67 @@ export function ListsScreen() {
             </Text>
           </View>
         }
-        renderItem={({ item }) => (
-          <View style={[styles.itemCard, item.is_checked && styles.itemCardChecked]}>
-            <Pressable
-              style={[styles.checkbox, item.is_checked && styles.checkboxChecked]}
-              onPress={() => handleToggleCheck(item)}
-            >
-              {item.is_checked && <Text style={styles.checkmark}>✓</Text>}
-            </Pressable>
-
-            <View style={styles.itemInfo}>
-              <Text style={[styles.itemName, item.is_checked && styles.itemNameChecked]}>
-                {item.products?.name ?? 'Producto'}
-              </Text>
-              <Text style={styles.itemMeta}>
-                {item.products?.category ?? 'Otros'} · {item.products?.unit_quantity ?? 1}{' '}
-                {item.products?.base_unit ?? 'u'}
-              </Text>
-            </View>
-
-            <View style={styles.qtyRow}>
+        renderItem={({ item }) => {
+          const unitPrice = latestPrices[item.product_id];
+          return (
+            <View style={[styles.itemCard, item.is_checked && styles.itemCardChecked]}>
               <Pressable
-                style={styles.qtyBtn}
-                onPress={() => handleUpdateQuantity(item, Number(item.quantity) - 1)}
+                style={[styles.checkbox, item.is_checked && styles.checkboxChecked]}
+                onPress={() => handleToggleCheck(item)}
               >
-                <Text style={styles.qtyBtnText}>−</Text>
+                {item.is_checked && <Text style={styles.checkmark}>✓</Text>}
               </Pressable>
-              <Text style={styles.qtyText}>{item.quantity}</Text>
-              <Pressable
-                style={styles.qtyBtn}
-                onPress={() => handleUpdateQuantity(item, Number(item.quantity) + 1)}
-              >
-                <Text style={styles.qtyBtnText}>+</Text>
-              </Pressable>
+
+              <View style={styles.itemInfo}>
+                <Text style={[styles.itemName, item.is_checked && styles.itemNameChecked]}>
+                  {item.products?.name ?? 'Producto'}
+                </Text>
+                <Text style={styles.itemMeta}>
+                  {item.products?.category ?? 'Otros'} · {item.products?.unit_quantity ?? 1}{' '}
+                  {item.products?.base_unit ?? 'u'}
+                  {unitPrice !== undefined
+                    ? ` · ${formatMoney(unitPrice * Number(item.quantity))}`
+                    : ''}
+                </Text>
+              </View>
+
+              <View style={styles.qtyRow}>
+                <Pressable
+                  style={styles.qtyBtn}
+                  onPress={() => handleUpdateQuantity(item, Number(item.quantity) - 1)}
+                >
+                  <Text style={styles.qtyBtnText}>−</Text>
+                </Pressable>
+                <Text style={styles.qtyText}>{item.quantity}</Text>
+                <Pressable
+                  style={styles.qtyBtn}
+                  onPress={() => handleUpdateQuantity(item, Number(item.quantity) + 1)}
+                >
+                  <Text style={styles.qtyBtnText}>+</Text>
+                </Pressable>
+              </View>
             </View>
-          </View>
-        )}
+          );
+        }}
       />
 
-      <Pressable
-        style={styles.fab}
-        onPress={() => setShowAddItem(true)}
-        disabled={!activeListId}
-      >
-        <Text style={styles.fabText}>+ Agregar producto</Text>
-      </Pressable>
+      {/* Acciones inferiores */}
+      <View style={styles.bottomActions}>
+        {checkedItems.length > 0 && (
+          <Pressable style={styles.finalizeBtn} onPress={openFinalizeModal}>
+            <Text style={styles.finalizeBtnText}>
+              Finalizar compra ({checkedItems.length})
+            </Text>
+          </Pressable>
+        )}
+        <Pressable
+          style={styles.fab}
+          onPress={() => setShowAddItem(true)}
+          disabled={!activeListId}
+        >
+          <Text style={styles.fabText}>+ Agregar producto</Text>
+        </Pressable>
+      </View>
 
       {/* Modal: nueva lista */}
       <Modal visible={showNewList} transparent animationType="fade">
@@ -456,13 +613,136 @@ export function ListsScreen() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+
+      {/* Modal: finalizar compra */}
+      <Modal visible={showFinalize} transparent animationType="slide">
+        <View style={styles.modalBackdropBottom}>
+          <View style={styles.sheetCard}>
+            <View style={styles.sheetHeader}>
+              <Text style={styles.modalTitle}>Finalizar compra</Text>
+              <Pressable onPress={() => setShowFinalize(false)}>
+                <Text style={styles.cancelText}>Cancelar</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ gap: 12 }}>
+              {supermarkets.length > 0 && (
+                <>
+                  <Text style={styles.label}>Supermercado</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View style={styles.chipRow}>
+                      {supermarkets.map((s) => (
+                        <Pressable
+                          key={s.id}
+                          style={[
+                            styles.chip,
+                            selectedSuperId === s.id && styles.chipActive,
+                          ]}
+                          onPress={() => {
+                            setSelectedSuperId(s.id);
+                            setSelectedBranchId(null);
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.chipText,
+                              selectedSuperId === s.id && styles.chipTextActive,
+                            ]}
+                          >
+                            {s.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </ScrollView>
+                </>
+              )}
+
+              {selectedSuper && selectedSuper.supermarket_branches.length > 0 && (
+                <>
+                  <Text style={styles.label}>Sucursal (opcional)</Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View style={styles.chipRow}>
+                      {selectedSuper.supermarket_branches.map((b) => (
+                        <Pressable
+                          key={b.id}
+                          style={[
+                            styles.chip,
+                            selectedBranchId === b.id && styles.chipActive,
+                          ]}
+                          onPress={() =>
+                            setSelectedBranchId(selectedBranchId === b.id ? null : b.id)
+                          }
+                        >
+                          <Text
+                            style={[
+                              styles.chipText,
+                              selectedBranchId === b.id && styles.chipTextActive,
+                            ]}
+                          >
+                            {b.name}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                  </ScrollView>
+                </>
+              )}
+
+              <Text style={styles.label}>Precio unitario pagado (ARS)</Text>
+              {checkedItems.map((item) => (
+                <View key={item.id} style={styles.finalizeItemRow}>
+                  <Text style={styles.finalizeItemName} numberOfLines={1}>
+                    {item.quantity}× {item.products?.name ?? 'Producto'}
+                  </Text>
+                  <TextInput
+                    style={styles.finalizePriceInput}
+                    placeholder="0"
+                    placeholderTextColor={colors.textSecondary}
+                    keyboardType="decimal-pad"
+                    value={priceInputs[item.id] ?? ''}
+                    onChangeText={(val) =>
+                      setPriceInputs((prev) => ({ ...prev, [item.id]: val }))
+                    }
+                  />
+                </View>
+              ))}
+
+              <TextInput
+                style={styles.input}
+                placeholder="Notas (opcional)"
+                placeholderTextColor={colors.textSecondary}
+                value={purchaseNotes}
+                onChangeText={setPurchaseNotes}
+              />
+            </ScrollView>
+
+            <Pressable
+              style={[styles.confirmBtn, { alignItems: 'center', paddingVertical: 14 }]}
+              onPress={handleConfirmFinalize}
+              disabled={finalizing}
+            >
+              {finalizing ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.confirmText}>Guardar compra</Text>
+              )}
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: colors.background },
-  centered: { flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: colors.background },
+  container: { flex: 1, backgroundColor: colors.background },
+  centered: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: colors.background,
+  },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -492,7 +772,21 @@ const styles = StyleSheet.create({
   listChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
   listChipText: { fontSize: 14, fontWeight: '600', color: colors.textSecondary },
   listChipTextActive: { color: '#FFFFFF' },
-  listContent: { padding: 16, paddingBottom: 100, gap: 10 },
+  budgetBar: {
+    marginHorizontal: 16,
+    marginBottom: 8,
+    backgroundColor: colors.primaryLight,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  budgetLabel: { fontSize: 13, fontWeight: '700', color: colors.primaryDark },
+  budgetMeta: { fontSize: 11, color: colors.primaryDark },
+  budgetValue: { fontSize: 18, fontWeight: '700', color: colors.primaryDark },
+  listContent: { padding: 16, paddingBottom: 130, gap: 10 },
   emptyBox: {
     backgroundColor: colors.surface,
     borderRadius: 14,
@@ -543,11 +837,21 @@ const styles = StyleSheet.create({
   },
   qtyBtnText: { fontSize: 16, fontWeight: '700', color: colors.text },
   qtyText: { fontSize: 14, fontWeight: '600', color: colors.text, minWidth: 18, textAlign: 'center' },
-  fab: {
+  bottomActions: {
     position: 'absolute',
     right: 16,
     left: 16,
     bottom: 14,
+    gap: 8,
+  },
+  finalizeBtn: {
+    backgroundColor: colors.primaryDark,
+    borderRadius: 14,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  finalizeBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
+  fab: {
     backgroundColor: colors.primary,
     borderRadius: 14,
     paddingVertical: 14,
@@ -585,6 +889,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   modalTitle: { fontSize: 18, fontWeight: '700', color: colors.text },
+  label: { fontSize: 13, fontWeight: '600', color: colors.text },
   input: {
     borderWidth: 1,
     borderColor: colors.border,
@@ -622,4 +927,35 @@ const styles = StyleSheet.create({
   },
   catalogName: { fontSize: 15, fontWeight: '500', color: colors.text },
   addSymbol: { fontSize: 22, fontWeight: '600', color: colors.primary },
+  chipRow: { flexDirection: 'row', gap: 8, paddingVertical: 2 },
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    backgroundColor: colors.background,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipText: { fontSize: 13, color: colors.textSecondary, fontWeight: '600' },
+  chipTextActive: { color: '#FFFFFF' },
+  finalizeItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  finalizeItemName: { flex: 1, fontSize: 14, color: colors.text, fontWeight: '500' },
+  finalizePriceInput: {
+    width: 100,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 14,
+    textAlign: 'right',
+    color: colors.text,
+    backgroundColor: colors.background,
+  },
 });

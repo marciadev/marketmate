@@ -6,6 +6,7 @@ import { ListsScreen } from '../features/lists/ListsScreen';
 import { colors } from '../theme/colors';
 import { ProductsScreen } from '../features/products/ProductsScreen';
 import { SupermarketsScreen } from '../features/supermarkets/SupermarketsScreen';
+import { PurchasesScreen } from '../features/purchases/PurchasesScreen';
 
 type TabKey = 'home' | 'lists' | 'products' | 'supermarkets' | 'expenses';
 
@@ -42,10 +43,7 @@ export function MainTabs() {
           <SupermarketsScreen />
         )}
         {activeTab === 'expenses' && (
-          <PlaceholderScreen
-            title="Gastos"
-            description="Próximo sprint: historial de compras registradas."
-          />
+          <PurchasesScreen />
         )}
       </View>
 
