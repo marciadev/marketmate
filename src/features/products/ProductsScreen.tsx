@@ -72,6 +72,9 @@ export function ProductsScreen() {
   >({});
   const [compareTarget, setCompareTarget] = useState<Product | null>(null);
 
+  const FILTER_CATEGORIES = ['Todas', ...CATEGORIES];
+  const [selectedCategory, setSelectedCategory] = useState('Todas');
+
   const loadData = useCallback(async () => {
     if (!household) return;
 
@@ -218,9 +221,14 @@ export function ProductsScreen() {
     loadData();
   }
 
-  const filtered = products.filter((p) =>
-    p.name.toLowerCase().includes(search.trim().toLowerCase())
-  );
+  const filtered = products.filter((p) => {
+    const matchesSearch = p.name
+      .toLowerCase()
+      .includes(search.trim().toLowerCase());
+    const matchesCategory =
+      selectedCategory === 'Todas' || p.category === selectedCategory;
+    return matchesSearch && matchesCategory;
+  });
 
   if (loading) {
     return (
@@ -251,6 +259,28 @@ export function ProductsScreen() {
           onChangeText={setSearch}
         />
       </View>
+
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ maxHeight: 42, marginBottom: 6 }}
+        contentContainerStyle={{ paddingHorizontal: 16, gap: 8, alignItems: 'center' }}
+      >
+        {FILTER_CATEGORIES.map((cat) => {
+          const active = selectedCategory === cat;
+          return (
+            <Pressable
+              key={cat}
+              style={[styles.chip, active && styles.chipActive]}
+              onPress={() => setSelectedCategory(cat)}
+            >
+              <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                {cat}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
 
       <FlatList
         data={filtered}

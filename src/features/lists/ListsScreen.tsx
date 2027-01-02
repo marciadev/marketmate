@@ -62,6 +62,8 @@ export function ListsScreen() {
   const [supermarkets, setSupermarkets] = useState<SupermarketOption[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const [memberNames, setMemberNames] = useState<Record<string, string>>({});
+
   // Modales
   const [showNewList, setShowNewList] = useState(false);
   const [newListName, setNewListName] = useState('');
@@ -191,11 +193,31 @@ export function ListsScreen() {
     [household]
   );
 
+  const loadMembers = useCallback(async () => {
+    if (!household) return;
+    const { data } = await supabase
+      .from('household_members')
+      .select('user_id, profiles ( display_name )')
+      .eq('household_id', household.id);
+
+    const map: Record<string, string> = {};
+    for (const row of (data ?? []) as unknown as {
+      user_id: string;
+      profiles: { display_name: string | null } | null;
+    }[]) {
+      if (row.profiles?.display_name) {
+        map[row.user_id] = row.profiles.display_name;
+      }
+    }
+    setMemberNames(map);
+  }, [household]);
+
   useEffect(() => {
     loadLists();
     loadLatestPrices();
     loadSupermarkets();
-  }, [loadLists, loadLatestPrices, loadSupermarkets]);
+    loadMembers();
+  }, [loadLists, loadLatestPrices, loadSupermarkets, loadMembers]);
 
   useEffect(() => {
     loadItems(activeListId);
@@ -253,6 +275,37 @@ export function ListsScreen() {
     setShowNewList(false);
     await loadLists();
     setActiveListId(data.id);
+  }
+
+  function handleDeleteActiveList(list: ShoppingList) {
+    if (lists.length <= 1) {
+      Alert.alert('No se puede eliminar', 'Necesitás tener al menos una lista activa.');
+      return;
+    }
+
+    Alert.alert(
+      'Eliminar lista',
+      `¿Eliminar "${list.name}" y sus ítems pendientes? El historial de compras no se borrará.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: async () => {
+            const { error } = await supabase
+              .from('shopping_lists')
+              .delete()
+              .eq('id', list.id);
+
+            if (error) {
+              Alert.alert('Error al eliminar lista', error.message);
+              return;
+            }
+            await loadLists();
+          },
+        },
+      ]
+    );
   }
 
   async function handleAddProduct(productId: string) {
@@ -476,6 +529,7 @@ export function ListsScreen() {
               <Pressable
                 style={[styles.listChip, active && styles.listChipActive]}
                 onPress={() => setActiveListId(item.id)}
+                onLongPress={() => handleDeleteActiveList(item)}
               >
                 <Text style={[styles.listChipText, active && styles.listChipTextActive]}>
                   {item.name}
@@ -542,6 +596,11 @@ export function ListsScreen() {
                     ? ` · ${formatMoney(unitPrice * Number(item.quantity))}`
                     : ''}
                 </Text>
+                {memberNames[item.added_by] ? (
+                  <Text style={styles.itemMeta}>
+                    Agregado por {item.added_by === user?.id ? 'vos' : memberNames[item.added_by]}
+                  </Text>
+                ) : null}
               </View>
 
               <View style={styles.qtyRow}>

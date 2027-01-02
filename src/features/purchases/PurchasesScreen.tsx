@@ -7,6 +7,8 @@ import {
   StyleSheet,
   Text,
   View,
+  Modal,
+  TextInput,
 } from 'react-native';
 import { supabase } from '../../lib/supabase';
 import { useHousehold } from '../household/HouseholdContext';
@@ -54,6 +56,11 @@ export function PurchasesScreen() {
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const [editTarget, setEditTarget] = useState<PurchaseRow | null>(null);
+  const [editTotal, setEditTotal] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [showScanModal, setShowScanModal] = useState(false);
   const [supermarkets, setSupermarkets] = useState<
@@ -105,6 +112,67 @@ export function PurchasesScreen() {
     (sum, p) => sum + Number(p.total_amount),
     0
   );
+
+  function openEditModal(purchase: PurchaseRow) {
+    setEditTarget(purchase);
+    setEditTotal(String(purchase.total_amount));
+    setEditNotes(purchase.notes ?? '');
+  }
+
+  async function handleSaveEdit() {
+    if (!editTarget) return;
+    const parsed = Number(editTotal.replace(',', '.'));
+    if (Number.isNaN(parsed) || parsed < 0) {
+      Alert.alert('Monto inválido', 'Ingresá un número válido mayor o igual a 0.');
+      return;
+    }
+
+    setSavingEdit(true);
+    const { error } = await supabase
+      .from('purchases')
+      .update({
+        total_amount: Number(parsed.toFixed(2)),
+        notes: editNotes.trim() || null,
+      })
+      .eq('id', editTarget.id);
+
+    setSavingEdit(false);
+
+    if (error) {
+      Alert.alert('Error al actualizar', error.message);
+      return;
+    }
+
+    setEditTarget(null);
+    loadPurchases();
+  }
+
+  function handleDeletePurchase(purchase: PurchaseRow) {
+    Alert.alert(
+      'Eliminar compra',
+      `¿Seguro que querés eliminar la compra por ${formatMoney(purchase.total_amount)}? Esta acción no se puede deshacer.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: async () => {
+            const { error } = await supabase
+              .from('purchases')
+              .delete()
+              .eq('id', purchase.id);
+
+            if (error) {
+              Alert.alert('Error al eliminar', error.message);
+              return;
+            }
+            setExpandedId(null);
+            loadPurchases();
+          },
+        },
+      ]
+    );
+  }
 
   if (loading) {
     return (
@@ -191,6 +259,20 @@ export function PurchasesScreen() {
                       <Text style={styles.detailPrice}>{formatMoney(pi.subtotal)}</Text>
                     </View>
                   ))}
+                  <View style={styles.actionRow}>
+                    <Pressable
+                      style={styles.editBtn}
+                      onPress={() => openEditModal(item)}
+                    >
+                      <Text style={styles.editBtnText}>Editar</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.deleteBtn}
+                      onPress={() => handleDeletePurchase(item)}
+                    >
+                      <Text style={styles.deleteBtnText}>Eliminar</Text>
+                    </Pressable>
+                  </View>
                 </View>
               )}
             </Pressable>
@@ -203,6 +285,49 @@ export function PurchasesScreen() {
         onClose={() => setShowScanModal(false)}
         onSaved={loadPurchases}
       />
+      <Modal visible={editTarget !== null} transparent animationType="fade">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>Editar compra</Text>
+
+            <Text style={styles.label}>Total (ARS)</Text>
+            <TextInput
+              style={styles.input}
+              keyboardType="decimal-pad"
+              value={editTotal}
+              onChangeText={setEditTotal}
+            />
+
+            <Text style={styles.label}>Notas</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Opcional"
+              placeholderTextColor={colors.textSecondary}
+              value={editNotes}
+              onChangeText={setEditNotes}
+            />
+
+            <View style={styles.modalActions}>
+              <Pressable
+                style={styles.cancelBtn}
+                onPress={() => setEditTarget(null)}
+                disabled={savingEdit}
+              >
+                <Text style={styles.cancelText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={styles.confirmBtn}
+                onPress={handleSaveEdit}
+                disabled={savingEdit}
+              >
+                <Text style={styles.confirmText}>
+                  {savingEdit ? 'Guardando...' : 'Guardar'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -270,4 +395,62 @@ const styles = StyleSheet.create({
   },
   detailName: { fontSize: 13, color: colors.text },
   detailPrice: { fontSize: 13, fontWeight: '600', color: colors.text },
+  actionRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  editBtn: {
+    backgroundColor: colors.primaryLight,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  editBtnText: { color: colors.primaryDark, fontSize: 12, fontWeight: '600' },
+  deleteBtn: {
+    borderWidth: 1,
+    borderColor: colors.danger,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  deleteBtnText: { color: colors.danger, fontSize: 12, fontWeight: '600' },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    padding: 20,
+    gap: 10,
+  },
+  modalTitle: { fontSize: 18, fontWeight: '700', color: colors.text },
+  label: { fontSize: 13, fontWeight: '600', color: colors.text },
+  input: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    fontSize: 15,
+    color: colors.text,
+    backgroundColor: colors.background,
+  },
+  modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 6 },
+  cancelBtn: { paddingVertical: 10, paddingHorizontal: 14 },
+  cancelText: { color: colors.textSecondary, fontWeight: '600', fontSize: 14 },
+  confirmBtn: {
+    backgroundColor: colors.primary,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderRadius: 10,
+  },
+  confirmText: { color: '#FFFFFF', fontWeight: '600', fontSize: 14 },
 });
